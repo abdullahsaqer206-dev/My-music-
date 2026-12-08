@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="theme-color" content="#0f0f0f">
+  <title>مشغلي الخاص</title>
+  <link rel="manifest" href="/manifest.json">
+  <link rel="stylesheet" href="/style.css">
+</head>
+<body>
+
+  <header>
+    <input type="text" id="searchInput" placeholder="ابحث في يوتيوب بدون إعلانات...">
+    <button id="searchBtn">بحث</button>
+  </header>
+
+  <div class="status-bar" id="statusBar">جاهز للبحث</div>
+  <div class="results-container" id="resultsContainer"></div>
+
+  <div class="player-bar">
+    <div class="media-wrapper" id="mediaWrapper">
+      <video id="mediaPlayer" playsinline></video>
+    </div>
+    <div class="now-playing" id="nowPlaying">لم يتم اختيار مقطع</div>
+    <div class="progress-container">
+      <span id="currentTime">0:00</span>
+      <input type="range" id="seekBar" value="0" min="0" max="100">
+      <span id="duration">0:00</span>
+    </div>
+    <div class="controls">
+      <button class="ctrl-btn" id="repeatBtn">🔁</button>
+      <button class="ctrl-btn" id="prevBtn">⏮️</button>
+      <button class="ctrl-btn play-btn" id="playPauseBtn">▶️</button>
+      <button class="ctrl-btn" id="nextBtn">⏭️</button>
+      <button class="ctrl-btn" id="modeBtn">🎬</button>
+    </div>
+  </div>
+
+  <script>
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.register('/sw.js');
+    }
+
+    const PIPED_INSTANCES = [
+      'https://kavin.rocks',
+      'https://tokhmi.xyz',
+      'https://moomoo.me',
+      'https://syncpundit.io',
+      'https://adminforge.de',
+      'https://projectsegfau.lt',
+      'https://privacydev.net'
+    ];
+
+    let queue = [];
+    let currentIndex = -1;
+    let isRepeat = false;
+    let isVideoMode = false;
+
+    const searchInput = document.getElementById('searchInput');
+    const searchBtn = document.getElementById('searchBtn');
+    const statusBar = document.getElementById('statusBar');
+    const resultsContainer = document.getElementById('resultsContainer');
+    const mediaPlayer = document.getElementById('mediaPlayer');
+    const mediaWrapper = document.getElementById('mediaWrapper');
+    const nowPlaying = document.getElementById('nowPlaying');
+    const playPauseBtn = document.getElementById('playPauseBtn');
+    const prevBtn = document.getElementById('prevBtn');
+    const nextBtn = document.getElementById('nextBtn');
+    const repeatBtn = document.getElementById('repeatBtn');
+    const modeBtn = document.getElementById('modeBtn');
+    const seekBar = document.getElementById('seekBar');
+    const currentTimeEl = document.getElementById('currentTime');
+    const durationEl = document.getElementById('duration');
+
+    async function fetchFromInstances(path) {
+      for (const base of PIPED_INSTANCES) {
+        try {
+          const controller = new AbortController();
+          const timeoutId = setTimeout(() => controller.abort(), 5000);
+          const res = await fetch(base + path, { signal: controller.signal });
+          clearTimeout(timeoutId);
+          if (res.ok) return await res.json();
+        } catch (e) { continue; }
+      }
+      throw new Error('جميع السيرفرات مشغولة، حاول مجدداً');
+    }
+
+    async function performSearch() {
+      const query = searchInput.value.trim();
+      if (!query) return;
+      statusBar.textContent = 'جاري البحث...';
+      resultsContainer.innerHTML = '';
+      try {
+        const data = await fetchFromInstances(`/search?q=${encodeURIComponent(query)}&filter=videos`);
+        const items = data.items || [];
+        statusBar.textContent = `تم العثور على ${items.length} نتيجة`;
+        renderResults(items);
+      } catch (err) { statusBar.textContent = err.message; }
+    }
+    function renderResults(items) {
+      resultsContainer.innerHTML = '';
+      items.forEach((item) => {
+        if (!item.url || !item.url.includes('v=')) return;
+        const videoId = item.url.split('v=')[1].split('&')[0];
+        const track = {
+          id: videoId,
+          title: item.title,
+          author: item.uploaderName || 'يوتيوب',
+          thumbnail: item.thumbnail
+        };
+
+        const div = document.createElement('div');
+        div.className = 'track-item';
+        div.innerHTML = `
+          <img class="track-thumb" src="${track.thumbnail}" alt="">
+          <div class="track-info">
+            <div class="track-title">${track.title}</div>
+            <div class="track-author">${track.author}</div>
+          </div>
+          <button class="menu-btn">⋮</button>
+          <div class="dropdown-menu">
+            <div class="dropdown-item play-next-btn">⏭️ تشغيل التالي (Play Next)</div>
+          </div>
+        `;
+
+        div.querySelector('.track-thumb').onclick = () => playImmediate(track);
+        div.querySelector('.track-info').onclick = () => playImmediate(track);
+
+        const menuBtn = div.querySelector('.menu-btn');
+        const dropdown = div.querySelector('.dropdown-menu');
+        menuBtn.onclick = (e) => {
+          e.stopPropagation();
+          document.querySelectorAll('.dropdown-menu').forEach(m => {
+            if (m !== dropdown) m.classList.remove('show');
+          });
+          dropdown.classList.toggle('show');
+        };
+
+        div.querySelector('.play-next-btn').onclick = (e) => {
+          e.stopPropagation();
+          dropdown.classList.remove('show');
+          addPlayNext(track);
+        };
+
+        resultsContainer.appendChild(div);
+      });
+    }
+
+    document.addEventListener('click', () => {
+      document.querySelectorAll('.dropdown-menu').forEach(m => m.classList.remove('show'));
+    });
+
+    function playImmediate(track) {
+      queue = [track];
+      currentIndex = 0;
+      loadAndPlay(track);
+    }
+
+    function addPlayNext(track) {
+      if (queue.length === 0) {
+        playImmediate(track);
+      } else {
+        queue.splice(currentIndex + 1, 0, track);
+        statusBar.textContent = `تمت إضافة "${track.title}" لتعمل تالياً`;
+      }
+    }
+
+    async function loadAndPlay(track) {
+      nowPlaying.textContent = `جاري التحميل: ${track.title}`;
+      try {
+        const streamData = await fetchFromInstances(`/streams/${track.id}`);
+        let streamUrl = '';
+
+        if (isVideoMode && streamData.videoStreams && streamData.videoStreams.length > 0) {
+          const combined = streamData.videoStreams.find(s => !s.videoOnly && s.format === 'MPEG_4') 
+                        || streamData.videoStreams.find(s => !s.videoOnly)
+                        || streamData.hls;
+          streamUrl = combined ? (combined.url || combined) : '';
+        }
+
+        if (!streamUrl && streamData.audioStreams && streamData.audioStreams.length > 0) {
+          const audio = streamData.audioStreams.sort((a, b) => b.bitrate - a.bitrate)[0];
+          streamUrl = audio.url;
+        }
+
+        if (!streamUrl && streamData.hls) {
+          streamUrl = streamData.hls;
+        }
+
+        if (!streamUrl) throw new Error('لم يتم العثور على رابط تشغيل');
+
+        mediaPlayer.src = streamUrl;
+        await mediaPlayer.play();
+        nowPlaying.textContent = track.title;
+        playPauseBtn.textContent = '⏸️';
+        updateMediaSession(track);
+      } catch (err) {
+        nowPlaying.textContent = 'تعذر التشغيل، جاري المحاولة...';
+      }
+    }
+
+    function updateMediaSession(track) {
+      if ('mediaSession' in navigator) {
+        navigator.mediaSession.metadata = new MediaMetadata({
+          title: track.title,
+          artist: track.author,
+          artwork: [{ src: track.thumbnail, sizes: '512x512', type: 'image/jpeg' }]
+        });
+
+        navigator.mediaSession.setActionHandler('play', () => {
+          mediaPlayer.play();
+          playPauseBtn.textContent = '⏸️';
+        });
+        navigator.mediaSession.setActionHandler('pause', () => {
+          mediaPlayer.pause();
+          playPauseBtn.textContent = '▶️';
+        });
+        navigator.mediaSession.setActionHandler('previoustrack', playPrev);
+        navigator.mediaSession.setActionHandler('nexttrack', playNext);
+        navigator.mediaSession.setActionHandler('seekto', (details) => {
+          if (details.seekTime) mediaPlayer.currentTime = details.seekTime;
+        });
+      }
+    }
+
+    function playNext() {
+      if (queue.length === 0) return;
+      if (currentIndex + 1 < queue.length) {
+        currentIndex++;
+        loadAndPlay(queue[currentIndex]);
+      } else {
+        mediaPlayer.pause();
+        playPauseBtn.textContent = '▶️';
+      }
+    }
+
+    function playPrev() {
+      if (queue.length === 0) return;
+      if (mediaPlayer.currentTime > 3) {
+        mediaPlayer.currentTime = 0;
+      } else if (currentIndex > 0) {
+        currentIndex--;
+        loadAndPlay(queue[currentIndex]);
+      }
+    }
+
+    searchBtn.onclick = performSearch;
+    searchInput.onkeypress = (e) => { if (e.key === 'Enter') performSearch(); };
+
+    playPauseBtn.onclick = () => {
+      if (!mediaPlayer.src) return;
+      if (mediaPlayer.paused) {
+        mediaPlayer.play();
+        playPauseBtn.textContent = '⏸️';
+      } else {
+        mediaPlayer.pause();
+        playPauseBtn.textContent = '▶️';
+      }
+    };
+
+    nextBtn.onclick = playNext;
+    prevBtn.onclick = playPrev;
+
+    repeatBtn.onclick = () => {
+      isRepeat = !isRepeat;
+      mediaPlayer.loop = isRepeat;
+      repeatBtn.classList.toggle('active', isRepeat);
+    };
+
+    modeBtn.onclick = () => {
+      isVideoMode = !isVideoMode;
+      modeBtn.classList.toggle('active', isVideoMode);
+      mediaWrapper.classList.toggle('video-mode', isVideoMode);
+      if (currentIndex >= 0 && queue[currentIndex]) {
+        const savedTime = mediaPlayer.currentTime;
+        loadAndPlay(queue[currentIndex]).then(() => {
+          mediaPlayer.currentTime = savedTime;
+        });
+      }
+    };
+
+    mediaPlayer.onended = () => {
+      if (!isRepeat) playNext();
+    };
+
+    function formatTime(sec) {
+      if (isNaN(sec)) return '0:00';
+      const m = Math.floor(sec / 60);
+      const s = Math.floor(sec % 60);
+      return `${m}:${s < 10 ? '0' : ''}${s}`;
+    }
+
+    mediaPlayer.ontimeupdate = () => {
+      if (mediaPlayer.duration) {
+        seekBar.value = (mediaPlayer.currentTime / mediaPlayer.duration) * 100;
+        currentTimeEl.textContent = formatTime(mediaPlayer.currentTime);
+        durationEl.textContent = formatTime(mediaPlayer.duration);
+      }
+    };
+
+    seekBar.oninput = () => {
+      if (mediaPlayer.duration) {
+        mediaPlayer.currentTime = (seekBar.value / 100) * mediaPlayer.duration;
+      }
+    };
+  </script>
+</body>
+</html>
